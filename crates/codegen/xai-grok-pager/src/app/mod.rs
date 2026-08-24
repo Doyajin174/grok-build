@@ -116,8 +116,18 @@ pub(crate) static MOUSE_CAPTURE_ENABLED: AtomicBool = AtomicBool::new(false);
 /// Gates the idle-hint "auto-set" note so it never misleads users who chose
 /// minimal themselves.
 static MINIMAL_AUTO_SET_FOR_MOUSE_LEAK: AtomicBool = AtomicBool::new(false);
-fn housing_mode() -> bool {
+pub(crate) fn housing_mode() -> bool {
     std::env::var_os("HOUSING_ACP_AGENT_CMD").is_some()
+}
+
+fn primary_agent_kind(use_housing_stdio: bool, use_leader: bool) -> crate::acp::AgentKind {
+    if use_housing_stdio {
+        crate::acp::AgentKind::Housing
+    } else if use_leader {
+        crate::acp::AgentKind::Leader
+    } else {
+        crate::acp::AgentKind::Embedded
+    }
 }
 fn title_product_name() -> &'static str {
     if housing_mode() { "housing" } else { "grok" }
@@ -661,28 +671,36 @@ pub async fn run(
     let screen_mode_override = screen_mode_relaunch::take_screen_mode_env_override();
     let cancel = CancellationToken::new();
     let startup_start = std::time::Instant::now();
-    let raw_config = xai_grok_shell::config::load_effective_config()
-        .map_err(|e| anyhow::anyhow!("Failed to load config: {e}"))?;
-    let grok_com_config = match xai_grok_shell::agent::config::Config::new_from_toml_cfg(
-        &raw_config,
-    ) {
-        Ok(c) => c.grok_com_config,
-        Err(e) => {
-            tracing::warn!(error = %e, "failed to parse config for auth refresh, using defaults");
-            xai_grok_shell::auth::GrokComConfig::default()
-        }
+    let use_housing_stdio = housing_mode();
+    let early_prefetch = if use_housing_stdio {
+        None
+    } else {
+        let raw_config = xai_grok_shell::config::load_effective_config()
+            .map_err(|e| anyhow::anyhow!("Failed to load config: {e}"))?;
+        let grok_com_config = match xai_grok_shell::agent::config::Config::new_from_toml_cfg(
+            &raw_config,
+        ) {
+            Ok(c) => c.grok_com_config,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to parse config for auth refresh, using defaults");
+                xai_grok_shell::auth::GrokComConfig::default()
+            }
+        };
+        let refreshed_auth = tokio::time::timeout(
+            xai_grok_shell::http::STARTUP_AUTH_REFRESH_TIMEOUT,
+            xai_grok_shell::auth::try_ensure_fresh_auth(&grok_com_config),
+        )
+        .await
+        .unwrap_or(None);
+        let early_prefetch = match refreshed_auth {
+            Some(auth) => xai_grok_shell::agent::models::start_early_prefetch_with_auth(Some(auth)),
+            None => {
+                xai_grok_shell::agent::models::start_early_prefetch(Some(grok_com_config.clone()))
+            }
+        };
+        xai_grok_shell::agent::mvp_agent::warm_async_http_client();
+        early_prefetch
     };
-    let refreshed_auth = tokio::time::timeout(
-        xai_grok_shell::http::STARTUP_AUTH_REFRESH_TIMEOUT,
-        xai_grok_shell::auth::try_ensure_fresh_auth(&grok_com_config),
-    )
-    .await
-    .unwrap_or(None);
-    let early_prefetch = match refreshed_auth {
-        Some(auth) => xai_grok_shell::agent::models::start_early_prefetch_with_auth(Some(auth)),
-        None => xai_grok_shell::agent::models::start_early_prefetch(Some(grok_com_config.clone())),
-    };
-    xai_grok_shell::agent::mvp_agent::warm_async_http_client();
     tokio::task::spawn_blocking(|| {});
     if let Ok(cwd) = std::env::current_dir() {
         crate::git_info::populate_from_cwd_async(cwd);
@@ -953,13 +971,8 @@ pub async fn run(
     // Housing's ACP agent is an explicit local override. It must take
     // precedence over a configured Grok leader so the pager never silently
     // reconnects to the embedded Grok agent when the housing command is set.
-    let use_housing_stdio = housing_mode();
     let fallback_flags = (use_leader && !use_housing_stdio).then(|| connect_flags.clone());
-    let primary_target = if use_leader && !use_housing_stdio {
-        crate::acp::AgentKind::Leader
-    } else {
-        crate::acp::AgentKind::Embedded
-    };
+    let primary_target = primary_agent_kind(use_housing_stdio, use_leader);
     xai_grok_telemetry::external::init(
         xai_grok_shell::agent::config::resolve_external_otel_config(
             xai_grok_telemetry::external::config::ExternalClientInfo {
@@ -1862,6 +1875,10 @@ mod tests {
     #[serial_test::serial(HOUSING_ACP_AGENT_CMD)]
     fn housing_title_and_resume_hint_use_housing_copy() {
         let _flag = crate::test_util::EnvVarGuard::set("HOUSING_ACP_AGENT_CMD", "housing");
+        assert_eq!(
+            primary_agent_kind(true, true),
+            crate::acp::AgentKind::Housing
+        );
         assert_eq!(terminal_title_string(""), "housing");
         assert_eq!(terminal_title_string("My chat"), "My chat - housing");
 

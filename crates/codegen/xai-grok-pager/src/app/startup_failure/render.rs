@@ -202,6 +202,7 @@ fn attempted_agents(context: &Context) -> String {
 fn agent_name(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Embedded => "local agent",
+        AgentKind::Housing => "local Housing ACP agent",
         AgentKind::Leader => "shared leader",
     }
 }

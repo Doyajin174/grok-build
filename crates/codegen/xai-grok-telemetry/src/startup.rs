@@ -85,6 +85,7 @@ pub enum Owner {
 #[serde(rename_all = "snake_case")]
 pub enum AgentKind {
     Embedded,
+    Housing,
     Leader,
 }
 

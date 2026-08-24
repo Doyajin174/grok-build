@@ -2333,7 +2333,13 @@ pub(crate) async fn run(
         // bound target forward into the live recording it spawns.
         if let VoiceState::ColdStart { hold, target } = app.voice_state {
             if app.voice_cmd_tx.is_none() && app.voice_can_start_pipeline() {
-                let voice_auth = crate::voice::build_voice_auth(voice_auth_factory.clone());
+                let Some(auth_manager) = voice_auth_factory.clone() else {
+                    app.voice_state = VoiceState::Idle;
+                    app.voice_ui_active = false;
+                    app.show_toast("Voice is unavailable with the local Housing ACP agent.");
+                    continue;
+                };
+                let voice_auth = crate::voice::build_voice_auth(auth_manager);
                 let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(32);
                 let (event_tx, event_rx) = tokio::sync::mpsc::channel(128);
                 let voice_config = app.voice_config.clone();

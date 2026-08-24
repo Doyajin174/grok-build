@@ -20,15 +20,12 @@ use agent_client_protocol as acp;
 use xai_acp_lib::{
     AcpClientChannel, AcpGatewayReceiver, AcpGatewaySender, LineBufferedRead, acp_channels,
 };
-use xai_grok_shell::{
-    agent::config::Config as AgentConfig, auth::AuthManager, util::grok_home::grok_home,
-};
 use xai_grok_telemetry::{
     process_info::{Entrypoint, Interactivity, LeaderMode, ProcessIdentity, set_identity},
     startup::{self, StartupPhase},
 };
 
-use super::{AcpConnection, ConnectFlags};
+use super::{AcpConnection, AuthStartMode, ConnectFlags};
 
 const HOUSING_ACP_AGENT_CMD: &str = "HOUSING_ACP_AGENT_CMD";
 
@@ -186,21 +183,12 @@ impl HousingStdioBridge {
 pub(super) async fn connect(
     cancel: &CancellationToken,
     flags: ConnectFlags,
-    raw_config: &toml::Value,
+    _raw_config: &toml::Value,
 ) -> Result<AcpConnection> {
     let raw_command = std::env::var(HOUSING_ACP_AGENT_CMD).with_context(|| {
         format!("{HOUSING_ACP_AGENT_CMD} must be set to start the housing ACP agent")
     })?;
     let command = parse_agent_command(&raw_command)?;
-
-    // The pager still constructs this required field for voice consumers, but
-    // does not configure a refresher or invoke any Grok agent lifecycle.
-    let agent_config = AgentConfig::new_from_toml_cfg(raw_config)
-        .map_err(|error| anyhow::anyhow!("Failed to create pager config: {error}"))?;
-    let auth_manager = std::sync::Arc::new(AuthManager::new(
-        &grok_home(),
-        agent_config.grok_com_config.clone(),
-    ));
 
     startup::enter(StartupPhase::SpawnWorker);
     let bridge = HousingStdioBridge::spawn(cancel, command).await?;
@@ -212,7 +200,7 @@ pub(super) async fn connect(
         models,
         is_grok_shell,
         auth_methods,
-        default_auth_method_id,
+        _default_auth_method_id,
         available_commands,
         cancel_rewind_enabled,
         session_recap_available,
@@ -225,21 +213,6 @@ pub(super) async fn connect(
             return Err(error);
         }
     };
-
-    let (needs_login, login_label, login_method_id, auth_start_mode) =
-        super::startup_auth_metadata(&auth_methods);
-    startup::enter(StartupPhase::EagerAuth);
-    let (needs_login, login_label, login_method_id, auth_start_mode, auth_meta) =
-        super::bounded_eager_auth(
-            &tx,
-            &auth_methods,
-            default_auth_method_id.as_ref(),
-            needs_login,
-            login_label,
-            login_method_id,
-            auth_start_mode,
-        )
-        .await;
 
     set_identity(ProcessIdentity {
         entrypoint: Entrypoint::Pager,
@@ -262,16 +235,16 @@ pub(super) async fn connect(
         cancel,
         agent_thread: Some(thread_handle),
         available_commands,
-        needs_login,
-        login_label,
-        login_method_id,
-        auth_start_mode,
-        auth_meta,
+        needs_login: false,
+        login_label: None,
+        login_method_id: None,
+        auth_start_mode: AuthStartMode::Pending,
+        auth_meta: None,
         leader_status_rx: None,
         cancel_rewind_enabled,
         session_recap_available,
         feedback_trace_offer,
-        auth_manager,
+        auth_manager: None,
     })
 }
 

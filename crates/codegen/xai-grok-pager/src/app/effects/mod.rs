@@ -1952,25 +1952,27 @@ pub(crate) fn execute(
                 });
         }
         Effect::FetchChangelog => {
-            tasks
-                .spawn(async move {
-                    let changelog = tokio::task::spawn_blocking(|| {
-                            xai_grok_shell::util::changelog::ChangelogManager::new()
-                                .fetch()
-                        })
-                        .await
-                        .unwrap_or_else(|e| {
-                            tracing::warn!(error = %e, "changelog fetch task failed");
-                            xai_grok_shell::util::changelog::Changelog {
-                                markdown: None,
-                                entries: None,
-                            }
-                        });
-                    TaskResult::ChangelogFetched {
-                        markdown: changelog.markdown,
-                        entries: changelog.entries.unwrap_or_default(),
-                    }
-                });
+            if std::env::var_os("HOUSING_ACP_AGENT_CMD").is_none() {
+                tasks
+                    .spawn(async move {
+                        let changelog = tokio::task::spawn_blocking(|| {
+                                xai_grok_shell::util::changelog::ChangelogManager::new()
+                                    .fetch()
+                            })
+                            .await
+                            .unwrap_or_else(|e| {
+                                tracing::warn!(error = %e, "changelog fetch task failed");
+                                xai_grok_shell::util::changelog::Changelog {
+                                    markdown: None,
+                                    entries: None,
+                                }
+                            });
+                        TaskResult::ChangelogFetched {
+                            markdown: changelog.markdown,
+                            entries: changelog.entries.unwrap_or_default(),
+                        }
+                    });
+            }
         }
         Effect::PersistAnnouncementsHidden { hidden_ids } => {
             tasks

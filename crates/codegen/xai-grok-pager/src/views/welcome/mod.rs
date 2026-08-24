@@ -445,6 +445,7 @@ pub(super) fn render_version_badge(
     is_api_key_auth: bool,
     mode: VersionBadgeMode<'_>,
 ) {
+    let housing_mode = std::env::var_os("HOUSING_ACP_AGENT_CMD").is_some();
     let version_area = Rect {
         width: version_rect.width.saturating_sub(h_margin),
         ..version_rect
@@ -477,11 +478,13 @@ pub(super) fn render_version_badge(
         ));
         spans.push(sep.clone());
     }
-    if show_api_key && is_api_key_auth {
-        spans.push(Span::styled(
-            "Logged in with API key",
-            Style::default().fg(theme.gray),
-        ));
+    if show_api_key && (is_api_key_auth || housing_mode) {
+        let auth_copy = if housing_mode {
+            "Local Housing ACP"
+        } else {
+            "Logged in with API key"
+        };
+        spans.push(Span::styled(auth_copy, Style::default().fg(theme.gray)));
         spans.push(sep);
     }
 
@@ -489,7 +492,11 @@ pub(super) fn render_version_badge(
     match &mode {
         VersionBadgeMode::Full { .. } => {
             spans.push(Span::styled(
-                "Grok Build  ",
+                if housing_mode {
+                    "Housing  "
+                } else {
+                    "Grok Build  "
+                },
                 Style::default()
                     .fg(theme.text_primary)
                     .add_modifier(Modifier::BOLD),
@@ -509,7 +516,11 @@ pub(super) fn render_version_badge(
         }
         VersionBadgeMode::HeroInline => {
             spans.push(Span::styled(
-                "Grok Build  ",
+                if housing_mode {
+                    "Housing  "
+                } else {
+                    "Grok Build  "
+                },
                 Style::default()
                     .fg(theme.text_primary)
                     .add_modifier(Modifier::BOLD),
@@ -1752,14 +1763,21 @@ fn render_welcome_done(
     } else {
         0
     };
-    let changelog_height = if p.has_access && !show_picker && !p.changelog_bullets.is_empty() {
-        2 + p.changelog_bullets.len() as u16
+    let housing_mode = std::env::var_os("HOUSING_ACP_AGENT_CMD").is_some();
+    let effective_changelog_bullets = if housing_mode {
+        &[][..]
     } else {
-        0
+        p.changelog_bullets
     };
+    let changelog_height =
+        if p.has_access && !show_picker && !effective_changelog_bullets.is_empty() {
+            2 + effective_changelog_bullets.len() as u16
+        } else {
+            0
+        };
     // Changelog is reachable via this menu row (ctrl+l). Show from the first
     // frame so the menu doesn't shift while the CDN fetch completes.
-    let show_changelog_action = p.has_access && !show_picker;
+    let show_changelog_action = p.has_access && !show_picker && !housing_mode;
 
     let gate_menu;
     let owned_menu;
@@ -1906,7 +1924,7 @@ fn render_welcome_done(
             p.mouse_pos,
             p.announcement,
             p.welcome_announcement_expanded,
-            p.changelog_bullets,
+            effective_changelog_bullets,
             p.changelog_has_full_notes,
             p.upgrade_cta,
             #[cfg(feature = "local-workspace")]
@@ -1992,7 +2010,7 @@ fn render_welcome_done(
                 info_area,
                 buf,
                 theme,
-                p.changelog_bullets,
+                effective_changelog_bullets,
                 MENU_MIN_WIDTH,
                 content_area.height,
                 p.changelog_has_full_notes,
@@ -2722,10 +2740,18 @@ mod tests {
     use crate::views::picker::PickerState;
     use crate::views::session_picker::{build_grouped_picker_entries, build_session_entry_data};
 
-    fn badge_text(mode: VersionBadgeMode<'_>, team: Option<&str>) -> String {
+    fn badge_text(mode: VersionBadgeMode<'_>, team: Option<&str>, is_api_key_auth: bool) -> String {
         let area = Rect::new(0, 0, 80, 1);
         let mut buf = Buffer::empty(area);
-        render_version_badge(area, &mut buf, &Theme::current(), team, 0, false, mode);
+        render_version_badge(
+            area,
+            &mut buf,
+            &Theme::current(),
+            team,
+            0,
+            is_api_key_auth,
+            mode,
+        );
         (0..area.width)
             .map(|x| buf.cell((x, 0)).map_or(" ", |c| c.symbol()).to_string())
             .collect::<String>()
@@ -2742,9 +2768,10 @@ mod tests {
                 subscription_tier: None,
             },
             Some("acme"),
+            false,
         );
-        let inline = badge_text(VersionBadgeMode::HeroInline, None);
-        let footer = badge_text(VersionBadgeMode::HeroFooter, Some("acme"));
+        let inline = badge_text(VersionBadgeMode::HeroInline, None, false);
+        let footer = badge_text(VersionBadgeMode::HeroFooter, Some("acme"), false);
 
         for rendered in [&full, &inline, &footer] {
             assert!(
@@ -2759,6 +2786,26 @@ mod tests {
             !footer.ends_with('\u{2502}'),
             "footer must not end on a separator: {footer:?}"
         );
+    }
+
+    #[test]
+    #[serial_test::serial(HOUSING_ACP_AGENT_CMD)]
+    fn housing_mode_swaps_badge_copy() {
+        let _flag = crate::test_util::EnvVarGuard::set("HOUSING_ACP_AGENT_CMD", "housing");
+        let full = badge_text(
+            VersionBadgeMode::Full {
+                subscription_tier: None,
+            },
+            Some("acme"),
+            false,
+        );
+        let inline = badge_text(VersionBadgeMode::HeroInline, None, false);
+
+        assert!(full.contains("Housing"), "full badge: {full:?}");
+        assert!(inline.contains("Housing"), "inline badge: {inline:?}");
+        assert!(full.contains("Local Housing ACP"), "full badge: {full:?}");
+        assert!(!full.contains("Grok Build"), "full badge: {full:?}");
+        assert!(!inline.contains("Grok Build"), "inline badge: {inline:?}");
     }
 
     #[test]

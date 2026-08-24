@@ -116,6 +116,12 @@ pub(crate) static MOUSE_CAPTURE_ENABLED: AtomicBool = AtomicBool::new(false);
 /// Gates the idle-hint "auto-set" note so it never misleads users who chose
 /// minimal themselves.
 static MINIMAL_AUTO_SET_FOR_MOUSE_LEAK: AtomicBool = AtomicBool::new(false);
+fn housing_mode() -> bool {
+    std::env::var_os("HOUSING_ACP_AGENT_CMD").is_some()
+}
+fn title_product_name() -> &'static str {
+    if housing_mode() { "housing" } else { "grok" }
+}
 /// See [`MINIMAL_AUTO_SET_FOR_MOUSE_LEAK`].
 pub fn minimal_auto_set_for_mouse_leak() -> bool {
     MINIMAL_AUTO_SET_FOR_MOUSE_LEAK.load(Ordering::Acquire)
@@ -944,8 +950,12 @@ pub async fn run(
             })),
         );
     }
-    let fallback_flags = use_leader.then(|| connect_flags.clone());
-    let primary_target = if use_leader {
+    // Housing's ACP agent is an explicit local override. It must take
+    // precedence over a configured Grok leader so the pager never silently
+    // reconnects to the embedded Grok agent when the housing command is set.
+    let use_housing_stdio = housing_mode();
+    let fallback_flags = (use_leader && !use_housing_stdio).then(|| connect_flags.clone());
+    let primary_target = if use_leader && !use_housing_stdio {
         crate::acp::AgentKind::Leader
     } else {
         crate::acp::AgentKind::Embedded
@@ -969,7 +979,9 @@ pub async fn run(
         startup_failure::ConnectAttempt::First,
         &timer,
         async {
-            if use_leader {
+            if use_housing_stdio {
+                crate::acp::connect_via_housing_stdio(&cancel, connect_flags, &raw_config).await
+            } else if use_leader {
                 crate::acp::connect_via_leader(&cancel, connect_flags, &raw_config).await
             } else {
                 crate::acp::connect(&cancel, connect_flags).await
@@ -978,7 +990,7 @@ pub async fn run(
     )
     .await;
     let (connect_result, embedded_fallback, timer, connect_target) = match connect_result {
-        Err(f) if use_leader && !cancel.is_cancelled() => {
+        Err(f) if use_leader && !use_housing_stdio && !cancel.is_cancelled() => {
             tracing::warn!(error = %f.error, "leader connect failed; falling back to embedded agent");
             timer.emit_telemetry(primary_target, f.outcome, f.timeout_secs, false);
             let flags = fallback_flags.expect("set on the use_leader path");
@@ -1151,9 +1163,27 @@ fn print_exit_resume_hint(info: &ExitInfo, max_width: usize, w: &mut impl Write)
     }
     let _ = writeln!(w, "Resume this session with:");
     if info.minimal {
-        let _ = writeln!(w, "  grok --minimal --resume {}", info.session_id);
+        let _ = writeln!(
+            w,
+            "  {} --minimal --resume {}",
+            if housing_mode() {
+                "npm run housing --"
+            } else {
+                "grok"
+            },
+            info.session_id
+        );
     } else {
-        let _ = writeln!(w, "  grok --resume {}", info.session_id);
+        let _ = writeln!(
+            w,
+            "  {} --resume {}",
+            if housing_mode() {
+                "npm run housing --"
+            } else {
+                "grok"
+            },
+            info.session_id
+        );
     }
 }
 /// Screen-mode relaunch failure fallback (same quit tail as plain resume).
@@ -1739,10 +1769,10 @@ pub(crate) fn set_terminal_title(title: &str) {
 fn terminal_title_string(title: &str) -> String {
     let sanitized: String = title.chars().filter(|c| !c.is_control()).collect();
     if sanitized.is_empty() {
-        "grok".into()
+        title_product_name().into()
     } else {
         let truncated: String = sanitized.chars().take(80 - 6).collect();
-        format!("{} - grok", truncated)
+        format!("{} - {}", truncated, title_product_name())
     }
 }
 /// Reads [`current_screen_mode`] at panic time — never capture a mode here,
@@ -1826,6 +1856,22 @@ mod tests {
         assert_eq!(terminal_title_string("\x07\x1b\x00"), "grok");
         assert_eq!(terminal_title_string(""), "grok");
         assert_eq!(terminal_title_string("My chat"), "My chat - grok");
+    }
+
+    #[test]
+    #[serial_test::serial(HOUSING_ACP_AGENT_CMD)]
+    fn housing_title_and_resume_hint_use_housing_copy() {
+        let _flag = crate::test_util::EnvVarGuard::set("HOUSING_ACP_AGENT_CMD", "housing");
+        assert_eq!(terminal_title_string(""), "housing");
+        assert_eq!(terminal_title_string("My chat"), "My chat - housing");
+
+        let mut buf = Vec::new();
+        print_exit_resume_hint(&bare_exit_info("sess-abc", true), 80, &mut buf);
+        let out = String::from_utf8(buf).unwrap();
+        assert!(
+            out.contains("npm run housing -- --minimal --resume sess-abc"),
+            "{out}"
+        );
     }
     #[test]
     fn hunk_tracker_mode_nothing_set_is_none() {

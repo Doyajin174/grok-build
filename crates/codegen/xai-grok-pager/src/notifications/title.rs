@@ -26,6 +26,14 @@ const TITLE_SPINNER_DIVISOR: u64 = 8;
 /// active interaction (e.g. typing in permission modals).
 const ACTION_REQUIRED_BLINK_DIVISOR: u64 = 15;
 
+fn housing_mode() -> bool {
+    std::env::var_os("HOUSING_ACP_AGENT_CMD").is_some()
+}
+
+fn title_product_name() -> &'static str {
+    if housing_mode() { "housing" } else { "grok" }
+}
+
 /// State passed into `TitleManager::update()` each tick.
 pub struct TitleState<'a> {
     pub session_name: Option<&'a str>,
@@ -89,7 +97,7 @@ impl TitleManager {
 
         if !has_parts {
             self.composed.clear();
-            self.composed.push_str("grok");
+            self.composed.push_str(title_product_name());
         }
 
         let result = if self.composed != self.last_title {
@@ -113,9 +121,9 @@ impl TitleManager {
     }
 
     pub fn reset(&mut self) -> String {
-        let esc = build_title_escape("grok");
+        let esc = build_title_escape(title_product_name());
         self.last_title.clear();
-        self.last_title.push_str("grok");
+        self.last_title.push_str(title_product_name());
         self.spinner_frame = 0;
         self.tick_count = 0;
         esc
@@ -134,7 +142,7 @@ fn write_item(
     match item {
         TitleItem::Grok => {
             push_separator(buf, has_parts);
-            buf.push_str("grok");
+            buf.push_str(title_product_name());
         }
         TitleItem::Spinner => {
             if !state.is_busy && state.activity.is_none() {
@@ -280,6 +288,7 @@ fn build_title_escape(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::EnvVarGuard;
 
     fn default_config() -> TitleConfig {
         TitleConfig::default()
@@ -776,6 +785,21 @@ mod tests {
         assert_eq!(mgr.last_title, "grok");
         assert_eq!(mgr.spinner_frame, 0);
         assert_eq!(mgr.tick_count, 0);
+    }
+
+    #[test]
+    #[serial_test::serial(HOUSING_ACP_AGENT_CMD)]
+    fn housing_mode_uses_housing_title() {
+        let _flag = EnvVarGuard::set("HOUSING_ACP_AGENT_CMD", "housing");
+        let cfg = config_with_items(vec![TitleItem::Grok]);
+        let mut mgr = TitleManager::new(&cfg);
+        let state = idle_state();
+
+        mgr.update(&state);
+        assert_eq!(mgr.last_title, "housing");
+
+        mgr.reset();
+        assert_eq!(mgr.last_title, "housing");
     }
 
     // --- Full default config integration ---

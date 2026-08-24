@@ -3,6 +3,7 @@
 //! Handles spawning the agent process, initializing the protocol,
 //! authenticating, and providing the channel for communication.
 
+mod housing_stdio;
 pub mod leader_bridge;
 pub mod meta;
 pub mod model_state;
@@ -78,8 +79,8 @@ pub struct AcpConnection {
     pub auth_methods: Vec<acp::AuthMethod>,
     /// Cancellation token to stop the agent.
     pub cancel: CancellationToken,
-    /// In-process agent worker thread (`connect` only). Join after cancel so
-    /// session actors can flush SessionEnd hooks. `None` in leader mode.
+    /// ACP worker thread (`connect` or external stdio). Join after cancel so
+    /// the agent transport can flush and terminate. `None` in leader mode.
     pub agent_thread: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
     /// ACP-advertised slash commands parsed from `InitializeResponse.meta.availableCommands`.
     /// Seeded into every new `AgentSession` so autocomplete has shell builtins
@@ -273,6 +274,19 @@ pub async fn connect(cancel: &CancellationToken, flags: ConnectFlags) -> Result<
         feedback_trace_offer,
         auth_manager,
     })
+}
+
+/// Connect the pager to the housing ACP agent selected by
+/// `HOUSING_ACP_AGENT_CMD`.
+///
+/// The external agent owns its own lifecycle and persistence; this process is
+/// only the ACP client and terminal renderer.
+pub async fn connect_via_housing_stdio(
+    cancel: &CancellationToken,
+    flags: ConnectFlags,
+    raw_config: &toml::Value,
+) -> Result<AcpConnection> {
+    housing_stdio::connect(cancel, flags, raw_config).await
 }
 
 /// Connect to a leader process and return an `AcpConnection`.
